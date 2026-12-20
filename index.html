@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Викторина на двоих</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Викторина на двоих</h1>
+  <p id="status" role="status"></p>
+
+  <section id="lobby">
+    <label>Твоё имя <input id="name" maxlength="20" autocomplete="nickname"></label>
+    <button id="create">Создать игру</button>
+    <div class="or">или войти по коду</div>
+    <div class="row">
+      <input id="code" maxlength="5" placeholder="КОД" autocomplete="off">
+      <button id="join">Войти</button>
+    </div>
+  </section>
+
+  <section id="wait" hidden>
+    <p>Код комнаты</p>
+    <div id="roomCode"></div>
+    <p>Отправь второму игроку ссылку:</p>
+    <input id="link" readonly>
+    <button id="copy">Скопировать ссылку</button>
+    <p class="muted">Игра начнётся, как только он зайдёт.</p>
+  </section>
+
+  <section id="game" hidden>
+    <div id="scores">
+      <div><span id="meName"></span><b id="meScore">0</b><small id="meProg"></small></div>
+      <div><span id="foeName"></span><b id="foeScore">0</b><small id="foeProg"></small></div>
+    </div>
+    <div id="quiz">
+      <p class="muted"><span id="num"></span> · <span id="topic"></span></p>
+      <h2 id="question"></h2>
+      <div id="answers"></div>
+    </div>
+    <div id="result" hidden>
+      <h2 id="verdict"></h2>
+      <button id="again">Ещё раунд</button>
+      <table id="review" hidden></table>
+    </div>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="questions.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
