@@ -3,18 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Викторина на двоих</title>
+<title>Насколько ты меня знаешь?</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
-  <h1>Викторина на двоих</h1>
+  <h1>Насколько ты меня знаешь? ❤️</h1>
   <p id="status" role="status"></p>
 
   <section id="lobby">
     <label>Твоё имя <input id="name" maxlength="20" autocomplete="nickname"></label>
-    <button id="create">Создать игру</button>
-    <div class="or">или войти по коду</div>
+    <div id="host">
+      <div class="row roles">
+        <label><input type="radio" name="role" value="guy" checked> Я парень</label>
+        <label><input type="radio" name="role" value="girl"> Я девушка</label>
+      </div>
+      <button id="create">Создать игру</button>
+      <div class="or">или войти по коду</div>
+    </div>
     <div class="row">
       <input id="code" maxlength="5" placeholder="КОД" autocomplete="off">
       <button id="join">Войти</button>
@@ -43,7 +49,7 @@
     <div id="result" hidden>
       <h2 id="verdict"></h2>
       <button id="again">Ещё раунд</button>
-      <table id="review" hidden></table>
+      <div id="review" hidden></div>
     </div>
   </section>
 </main>

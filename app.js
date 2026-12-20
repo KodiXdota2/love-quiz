@@ -1,11 +1,17 @@
-// Два игрока соединяются напрямую (WebRTC через PeerJS). Создатель комнаты выбирает вопросы.
-const COUNT = 10;
-const PREFIX = "quiz-duel-ru-";
+// Игра для пары: сначала угадываешь ответы партнёра, потом отвечаешь про себя.
+// Игроки соединяются напрямую (WebRTC через PeerJS), вопросы выбирает создатель комнаты.
+const COMMON_COUNT = 7;
+const SPECIAL_COUNT = 3;
+const PREFIX = "quiz-pair-ru-";
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const PRONOUNS = {
+  guy: { "он": "он", "него": "него", "ему": "ему", "его": "его" },
+  girl: { "он": "она", "него": "неё", "ему": "ей", "его": "её" },
+};
 
 const $ = (id) => document.getElementById(id);
 let peer, conn, isHost = false;
-let me, foe, round, current;
+let me, foe, round, steps, current;
 
 function shuffle(list) {
   const a = [...list];
@@ -16,11 +22,25 @@ function shuffle(list) {
   return a;
 }
 
+// Подставляет род и делает первую букву заглавной.
+function fill(text, role) {
+  const s = text.replace(/\{(.+?)\}/g, (_, word) => PRONOUNS[role][word]);
+  return s[0].toUpperCase() + s.slice(1);
+}
+
+// По 10 вопросов про каждого; общие вопросы у парня и девушки не повторяются.
 function makeRound() {
-  return shuffle(QUESTIONS).slice(0, COUNT).map(([topic, text, right, ...wrong]) => {
-    const options = shuffle([right, ...wrong]);
-    return { topic, text, options, correct: options.indexOf(right) };
-  });
+  const common = shuffle(COMMON);
+  const pick = (role, shared, special) =>
+    shuffle([...shared, ...shuffle(special).slice(0, SPECIAL_COUNT)]).map(([self, guess, ...options]) => ({
+      self: fill(self, role),
+      guess: fill(guess, role),
+      options,
+    }));
+  return {
+    guy: pick("guy", common.slice(0, COMMON_COUNT), ABOUT_HIM),
+    girl: pick("girl", common.slice(COMMON_COUNT, COMMON_COUNT * 2), ABOUT_HER),
+  };
 }
 
 function show(id) {
@@ -29,15 +49,18 @@ function show(id) {
 
 function status(text) { $("status").textContent = text; }
 
-function myName() {
-  const name = $("name").value.trim() || (isHost ? "Игрок 1" : "Игрок 2");
-  localStorage.setItem("quizName", $("name").value.trim());
-  return name;
+function myName(fallback) {
+  const name = $("name").value.trim();
+  localStorage.setItem("quizName", name);
+  return name || fallback;
 }
+
+const roleName = (role) => (role === "guy" ? "Парень" : "Девушка");
+const otherRole = (role) => (role === "guy" ? "girl" : "guy");
 
 function reset(message) {
   const old = peer;
-  peer = conn = null;
+  peer = conn = round = null;
   if (old) old.destroy();
   $("create").disabled = $("join").disabled = false;
   show("lobby");
@@ -87,7 +110,7 @@ function start(hostMode, code) {
 
 function attach(c) {
   conn = c;
-  c.on("open", () => { if (!isHost) c.send({ type: "hello", name: myName() }); });
+  c.on("open", () => { if (!isHost) c.send({ type: "hello", name: $("name").value.trim() }); });
   c.on("data", (msg) => { if (conn === c) receive(msg); });
   c.on("close", () => { if (conn === c) reset("Второй игрок вышел из игры."); });
 }
@@ -96,28 +119,35 @@ function receive(msg) {
   if (msg.type === "full") {
     reset("В этой комнате уже играют двое.");
   } else if (msg.type === "hello" && isHost && !round) {
-    newRound(myName(), String(msg.name).slice(0, 20));
+    const role = document.querySelector('input[name="role"]:checked').value;
+    const guestName = String(msg.name).slice(0, 20) || roleName(otherRole(role));
+    newRound({ name: myName(roleName(role)), role }, { name: guestName, role: otherRole(role) });
   } else if (msg.type === "round" && !isHost) {
+    myName("");
     begin(msg.questions, msg.guest, msg.host);
   } else if (msg.type === "progress" && foe) {
-    foe.score = msg.score;
     foe.done = msg.done;
-    foe.marks = msg.marks;
+    foe.answers = msg.answers; // приходят только после последнего вопроса
     render();
   }
 }
 
-function newRound(hostName, guestName) {
+function newRound(host, guest) {
   const questions = makeRound();
-  conn.send({ type: "round", questions, host: hostName, guest: guestName });
-  begin(questions, hostName, guestName);
+  conn.send({ type: "round", questions, host, guest });
+  begin(questions, host, guest);
 }
 
-function begin(questions, myNick, foeNick) {
+function begin(questions, mine, partner) {
   round = questions;
   current = 0;
-  me = { name: myNick, score: 0, done: 0, marks: [] };
-  foe = { name: foeNick, score: 0, done: 0, marks: [] };
+  me = { name: mine.name, role: mine.role, done: 0, answers: null };
+  foe = { name: partner.name, role: partner.role, done: 0, answers: null };
+  steps = [
+    ...round[foe.role].map((q) => ({ kind: "guess", title: q.guess, options: q.options })),
+    ...round[me.role].map((q) => ({ kind: "self", title: q.self, options: q.options })),
+  ];
+  me.picks = [];
   show("game");
   status("");
   $("quiz").hidden = false;
@@ -127,11 +157,14 @@ function begin(questions, myNick, foeNick) {
 }
 
 function ask() {
-  const q = round[current];
-  $("num").textContent = `Вопрос ${current + 1} из ${round.length}`;
-  $("topic").textContent = q.topic;
-  $("question").textContent = q.text;
-  $("answers").replaceChildren(...q.options.map((text, i) => {
+  const step = steps[current];
+  const half = steps.length / 2;
+  $("num").textContent = `Вопрос ${(current % half) + 1} из ${half}`;
+  $("topic").textContent = step.kind === "guess"
+    ? `Часть 1: угадай, что ответит ${foe.name}`
+    : "Часть 2: теперь честно про себя";
+  $("question").textContent = step.title;
+  $("answers").replaceChildren(...step.options.map((text, i) => {
     const b = document.createElement("button");
     b.textContent = text;
     b.onclick = () => answer(i);
@@ -140,65 +173,77 @@ function ask() {
 }
 
 function answer(i) {
-  const q = round[current];
   const buttons = [...$("answers").children];
   buttons.forEach((b) => (b.disabled = true));
-  buttons[q.correct].classList.add("right");
-  if (i === q.correct) me.score++;
-  else buttons[i].classList.add("wrong");
+  buttons[i].classList.add("picked");
+  me.picks.push(i);
   me.done++;
-  me.marks.push(i === q.correct);
-  conn.send({ type: "progress", score: me.score, done: me.done, marks: me.marks });
+  if (me.done === steps.length) {
+    const half = steps.length / 2;
+    me.answers = { guess: me.picks.slice(0, half), self: me.picks.slice(half) };
+  }
+  conn.send({ type: "progress", done: me.done, answers: me.answers });
   render();
 
-  const activeRound = round;
+  const activeSteps = steps;
   setTimeout(() => {
-    if (round !== activeRound || !conn) return;
+    if (steps !== activeSteps || !conn) return;
     current++;
-    if (current < round.length) ask();
+    if (current < steps.length) ask();
     else { $("quiz").hidden = true; render(); }
-  }, 1100);
+  }, 500);
 }
 
+// Сколько ответов партнёра угадал игрок.
+const matches = (guesser, target) => guesser.answers.guess.filter((v, i) => v === target.answers.self[i]).length;
+
 function render() {
-  for (const [key, p] of [["me", me], ["foe", foe]]) {
+  const over = Boolean(me.answers && foe.answers);
+  for (const [key, p, other] of [["me", me, foe], ["foe", foe, me]]) {
     $(key + "Name").textContent = key === "me" ? p.name + " (ты)" : p.name;
-    $(key + "Score").textContent = p.score;
-    $(key + "Prog").textContent = `ответов: ${p.done} из ${round.length}`;
+    $(key + "Score").textContent = over ? matches(p, other) : "?";
+    $(key + "Prog").textContent = over ? `угадано из ${steps.length / 2}` : `ответов: ${p.done} из ${steps.length}`;
   }
   if (!$("quiz").hidden) return;
 
-  const over = me.done === round.length && foe.done === round.length;
   $("result").hidden = false;
   $("again").hidden = !(over && isHost);
-  $("verdict").textContent = !over ? "Ждём второго игрока…"
-    : me.score > foe.score ? "Ты победил! 🏆"
-    : me.score < foe.score ? `Победил ${foe.name}`
-    : "Ничья!";
-  status(over && !isHost ? "Новый раунд запускает создатель комнаты." : "");
   $("review").hidden = !over;
-  if (over) renderReview();
+  if (!over) {
+    $("verdict").textContent = `Ждём, пока ${foe.name} закончит…`;
+    return;
+  }
+  const mine = matches(me, foe);
+  const theirs = matches(foe, me);
+  $("verdict").textContent = mine > theirs ? "Ты знаешь партнёра лучше! 🏆"
+    : mine < theirs ? `${foe.name} знает тебя лучше! 🏆`
+    : "Ничья: вы знаете друг друга одинаково ❤️";
+  status(isHost ? "" : "Новый раунд запускает создатель комнаты.");
+  $("review").replaceChildren(reviewBlock(me, foe, `Ты угадываешь: ${foe.name}`, "guess"), reviewBlock(foe, me, `${foe.name} угадывает тебя`, "self"));
 }
 
-// Разбор после финиша обоих: кто на какой вопрос как ответил.
-function renderReview() {
-  const cell = (tag, text) => {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    return el;
+function reviewBlock(guesser, target, heading, field) {
+  const el = (tag, text, className) => {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if (className) node.className = className;
+    return node;
   };
-  const row = (tag, values) => {
-    const tr = document.createElement("tr");
-    tr.append(...values.map((v) => cell(tag, v)));
-    return tr;
-  };
-  const mark = (ok) => (ok ? "✅" : "❌");
-  $("review").replaceChildren(
-    row("th", ["Вопрос", me.name, foe.name]),
-    ...round.map((q, i) =>
-      row("td", [`${q.text} — ${q.options[q.correct]}`, mark(me.marks[i]), mark(foe.marks[i])])
-    )
-  );
+  const block = el("div", "");
+  block.append(el("h3", heading));
+  round[target.role].forEach((q, i) => {
+    const truth = target.answers.self[i];
+    const guess = guesser.answers.guess[i];
+    const ok = truth === guess;
+    const card = el("div", "", ok ? "card right" : "card wrong");
+    card.append(
+      el("b", q[field]),
+      el("span", `Правда: ${q.options[truth]}`),
+      el("span", ok ? "✅ Угадано" : `❌ Догадка: ${q.options[guess]}`)
+    );
+    block.append(card);
+  });
+  return block;
 }
 
 $("create").onclick = () => {
@@ -222,8 +267,12 @@ $("copy").onclick = async () => {
   }
 };
 
-$("again").onclick = () => newRound(me.name, foe.name);
+$("again").onclick = () => newRound({ name: me.name, role: me.role }, { name: foe.name, role: foe.role });
 
 $("name").value = localStorage.getItem("quizName") || "";
 $("code").value = (new URLSearchParams(location.search).get("room") || "").slice(0, 5).toUpperCase();
-if ($("code").value) status("Впиши имя и нажми «Войти».");
+if ($("code").value) {
+  // Пришли по ссылке: роль уже выбрана создателем, остаётся войти.
+  $("host").hidden = true;
+  status("Впиши имя и нажми «Войти».");
+}

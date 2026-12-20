@@ -23,8 +23,12 @@ button:disabled { cursor: default; opacity: .75; }
 #quiz, #result { display: flex; flex-direction: column; }
 #answers { display: grid; gap: 10px; }
 #answers button { background: #1e2140; border-color: #383c66; text-align: left; }
-#answers button.right { background: #1f7a4d; border-color: #35b574; opacity: 1; }
-#answers button.wrong { background: #8c2f45; border-color: #d4546f; opacity: 1; }
-#review { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: .9rem; }
-#review th, #review td { border-bottom: 1px solid #383c66; padding: 8px 4px; overflow-wrap: anywhere; }
-#review th:first-child, #review td:first-child { text-align: left; }
+#answers button.picked { background: #5b63e8; border-color: #9298ff; opacity: 1; }
+#host { display: flex; flex-direction: column; gap: 12px; }
+.roles label { flex: 1; text-align: center; background: #1e2140; border: 2px solid #383c66; border-radius: 10px; padding: 12px 8px; cursor: pointer; }
+.roles label:has(:checked) { border-color: #5b63e8; background: #2b2f66; }
+.roles input { width: auto; margin: 0 4px 0 0; }
+h3 { margin: 24px 0 8px; font-size: 1.1rem; }
+.card { display: flex; flex-direction: column; text-align: left; border-radius: 10px; border-left: 4px solid; padding: 10px 12px; margin-top: 8px; background: #1e2140; overflow-wrap: anywhere; }
+.card.right { border-color: #35b574; }
+.card.wrong { border-color: #d4546f; }
