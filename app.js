@@ -1,8 +1,10 @@
 // Игра для пары: сначала угадываешь ответы партнёра, потом отвечаешь про себя.
-// Игроки соединяются напрямую (WebRTC через PeerJS), вопросы выбирает создатель комнаты.
+// Игроки обмениваются данными через публичный MQTT-сервер: это работает из любых сетей
+// и переживает сворачивание браузера. Вопросы выбирает создатель комнаты.
 const COMMON_COUNT = 7;
 const SPECIAL_COUNT = 3;
-const PREFIX = "quiz-pair-ru-";
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+const PREFIX = "quiz-pair-ru/";
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PRONOUNS = {
   guy: { "он": "он", "него": "него", "ему": "ему", "его": "его" },
@@ -10,7 +12,9 @@ const PRONOUNS = {
 };
 
 const $ = (id) => document.getElementById(id);
-let peer, conn, isHost = false;
+let client, mine, isHost = false;
+const myId = sessionStorage.getItem("quizId") || Math.random().toString(36).slice(2, 12);
+sessionStorage.setItem("quizId", myId);
 let me, foe, round, steps, current;
 
 function shuffle(list) {
@@ -59,83 +63,105 @@ const roleName = (role) => (role === "guy" ? "Парень" : "Девушка");
 const otherRole = (role) => (role === "guy" ? "girl" : "guy");
 
 function reset(message) {
-  const old = peer;
-  peer = conn = round = null;
-  if (old) old.destroy();
+  const old = client;
+  client = mine = round = null;
+  if (old) old.end(true);
   $("create").disabled = $("join").disabled = false;
   show("lobby");
   status(message);
 }
 
+// Каждый хранит на сервере своё полное состояние (retain), поэтому после обрыва ничего не теряется.
+function publish() {
+  client.publish(mine.topic, JSON.stringify(mine.state), {
+    qos: 1, retain: true, properties: { messageExpiryInterval: 3600 },
+  });
+}
+
 function start(hostMode, code) {
-  if (typeof Peer === "undefined") return status("Не загрузилась библиотека связи. Обнови страницу.");
+  if (typeof mqtt === "undefined") return status("Не загрузилась библиотека связи. Обнови страницу.");
   isHost = hostMode;
   $("create").disabled = $("join").disabled = true;
   status("Подключение…");
-  const p = hostMode ? new Peer(PREFIX + code) : new Peer();
-  peer = p;
+  const c = mqtt.connect(BROKER, { protocolVersion: 5, connectTimeout: 10000, reconnectPeriod: 2000 });
+  client = c;
+  const base = PREFIX + code + "/";
+  mine = {
+    topic: base + (hostMode ? "host" : "guest"),
+    state: hostMode ? { guestId: null, round: null } : { id: myId, name: $("name").value.trim() },
+  };
+  let joined = false, found = false;
 
-  p.on("open", () => {
+  c.on("connect", () => {
+    c.subscribe(base + (hostMode ? "guest" : "host"), { qos: 1 });
     if (hostMode) {
+      publish();
+      if (round) return status("");
       $("roomCode").textContent = code;
       $("link").value = location.origin + location.pathname + "?room=" + code;
       show("wait");
       status("");
       return;
     }
-    const c = p.connect(PREFIX + code, { reliable: true });
-    attach(c);
+    if (joined) { publish(); status(""); return; }
+    joined = true;
     setTimeout(() => {
-      if (peer === p && !c.open) reset("Не удалось соединиться. Попробуй ещё раз или смени сеть.");
-    }, 15000);
+      if (client === c && !found) reset("Комната не найдена. Проверь код.");
+    }, 8000);
   });
 
-  p.on("connection", (c) => {
-    // В комнате только двое: лишнему отвечаем отказом.
-    if (!hostMode || conn) {
-      c.on("open", () => { c.send({ type: "full" }); setTimeout(() => c.close(), 500); });
-      return;
-    }
-    attach(c);
+  c.on("message", (topic, payload) => {
+    if (client !== c) return;
+    let msg;
+    try { msg = JSON.parse(payload); } catch { return; }
+    if (hostMode) fromGuest(msg);
+    else { found = true; fromHost(msg); }
   });
 
-  p.on("error", (err) => {
-    if (peer !== p) return;
-    if (conn && conn.open) return; // игра уже идёт по прямому каналу
-    if (err.type === "peer-unavailable") reset("Комната с таким кодом не найдена.");
-    else if (err.type === "unavailable-id") reset("Этот код занят, создай игру ещё раз.");
-    else reset("Ошибка соединения: " + err.type);
-  });
+  c.on("reconnect", () => status("Связь пропала, переподключаюсь…"));
 }
 
-function attach(c) {
-  conn = c;
-  c.on("open", () => { if (!isHost) c.send({ type: "hello", name: $("name").value.trim() }); });
-  c.on("data", (msg) => { if (conn === c) receive(msg); });
-  c.on("close", () => { if (conn === c) reset("Второй игрок вышел из игры."); });
-}
-
-function receive(msg) {
-  if (msg.type === "full") {
-    reset("В этой комнате уже играют двое.");
-  } else if (msg.type === "hello" && isHost && !round) {
+function fromGuest(msg) {
+  const state = mine.state;
+  if (!state.guestId) {
     const role = document.querySelector('input[name="role"]:checked').value;
-    const guestName = String(msg.name).slice(0, 20) || roleName(otherRole(role));
-    newRound({ name: myName(roleName(role)), role }, { name: guestName, role: otherRole(role) });
-  } else if (msg.type === "round" && !isHost) {
-    myName("");
-    begin(msg.questions, msg.guest, msg.host);
-  } else if (msg.type === "progress" && foe) {
-    foe.done = msg.done;
-    foe.answers = msg.answers; // приходят только после последнего вопроса
-    render();
+    state.guestId = msg.id;
+    state.host = { name: myName(roleName(role)), role };
+    state.guest = { name: String(msg.name).slice(0, 20) || roleName(otherRole(role)), role: otherRole(role) };
+    newRound();
+  } else if (msg.id === state.guestId && msg.roundId === state.round.id) {
+    partnerProgress(msg);
   }
 }
 
-function newRound(host, guest) {
-  const questions = makeRound();
-  conn.send({ type: "round", questions, host, guest });
-  begin(questions, host, guest);
+function fromHost(msg) {
+  if (msg.guestId && msg.guestId !== myId) return reset("В этой комнате уже играют двое.");
+  if (!msg.guestId) {
+    if (!round) { status("Заходим в игру…"); publish(); }
+    return;
+  }
+  if (mine.state.roundId !== msg.round.id) {
+    myName("");
+    mine.state = { id: myId, name: mine.state.name, roundId: msg.round.id, done: 0, answers: null };
+    begin(msg.round.questions, msg.guest, msg.host);
+    publish();
+  }
+  partnerProgress(msg);
+}
+
+function partnerProgress(msg) {
+  foe.done = msg.done || 0;
+  foe.answers = msg.answers || null; // приходят только после последнего вопроса
+  render();
+}
+
+function newRound() {
+  const state = mine.state;
+  state.round = { id: Date.now(), questions: makeRound() };
+  state.done = 0;
+  state.answers = null;
+  begin(state.round.questions, state.host, state.guest);
+  publish();
 }
 
 function begin(questions, mine, partner) {
@@ -182,12 +208,14 @@ function answer(i) {
     const half = steps.length / 2;
     me.answers = { guess: me.picks.slice(0, half), self: me.picks.slice(half) };
   }
-  conn.send({ type: "progress", done: me.done, answers: me.answers });
+  mine.state.done = me.done;
+  mine.state.answers = me.answers;
+  publish();
   render();
 
   const activeSteps = steps;
   setTimeout(() => {
-    if (steps !== activeSteps || !conn) return;
+    if (steps !== activeSteps || !client) return;
     current++;
     if (current < steps.length) ask();
     else { $("quiz").hidden = true; render(); }
@@ -267,7 +295,7 @@ $("copy").onclick = async () => {
   }
 };
 
-$("again").onclick = () => newRound({ name: me.name, role: me.role }, { name: foe.name, role: foe.role });
+$("again").onclick = newRound;
 
 $("name").value = localStorage.getItem("quizName") || "";
 $("code").value = (new URLSearchParams(location.search).get("room") || "").slice(0, 5).toUpperCase();
