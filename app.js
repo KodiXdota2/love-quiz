@@ -12,7 +12,7 @@ const PRONOUNS = {
 };
 
 const $ = (id) => document.getElementById(id);
-let client, mine, isHost = false;
+let client, mine, beat, isHost = false;
 const myId = sessionStorage.getItem("quizId") || Math.random().toString(36).slice(2, 12);
 sessionStorage.setItem("quizId", myId);
 let me, foe, round, steps, current;
@@ -64,6 +64,7 @@ const otherRole = (role) => (role === "guy" ? "girl" : "guy");
 
 function reset(message) {
   const old = client;
+  clearInterval(beat);
   client = mine = round = null;
   if (old) old.end(true);
   $("create").disabled = $("join").disabled = false;
@@ -71,11 +72,10 @@ function reset(message) {
   status(message);
 }
 
-// Каждый хранит на сервере своё полное состояние (retain), поэтому после обрыва ничего не теряется.
+// Каждый раз в 2 секунды шлёт своё полное состояние, поэтому после обрыва ничего не теряется.
+// На сервере ничего не хранится.
 function publish() {
-  client.publish(mine.topic, JSON.stringify(mine.state), {
-    qos: 1, retain: true, properties: { messageExpiryInterval: 3600 },
-  });
+  if (client.connected) client.publish(mine.topic, JSON.stringify(mine.state));
 }
 
 function start(hostMode, code) {
@@ -83,19 +83,21 @@ function start(hostMode, code) {
   isHost = hostMode;
   $("create").disabled = $("join").disabled = true;
   status("Подключение…");
-  const c = mqtt.connect(BROKER, { protocolVersion: 5, connectTimeout: 10000, reconnectPeriod: 2000 });
+  const c = mqtt.connect(BROKER, { connectTimeout: 10000, reconnectPeriod: 2000 });
   client = c;
   const base = PREFIX + code + "/";
   mine = {
     topic: base + (hostMode ? "host" : "guest"),
     state: hostMode ? { guestId: null, round: null } : { id: myId, name: $("name").value.trim() },
   };
-  let joined = false, found = false;
+  let found = false;
+
+  clearInterval(beat);
+  beat = setInterval(() => { if (client === c) publish(); }, 2000);
 
   c.on("connect", () => {
-    c.subscribe(base + (hostMode ? "guest" : "host"), { qos: 1 });
+    c.subscribe(base + (hostMode ? "guest" : "host"), () => { if (client === c) publish(); });
     if (hostMode) {
-      publish();
       if (round) return status("");
       $("roomCode").textContent = code;
       $("link").value = location.origin + location.pathname + "?room=" + code;
@@ -103,10 +105,10 @@ function start(hostMode, code) {
       status("");
       return;
     }
-    if (joined) { publish(); status(""); return; }
-    joined = true;
+    if (found) return status("");
+    status("Ищем комнату…");
     setTimeout(() => {
-      if (client === c && !found) reset("Комната не найдена. Проверь код.");
+      if (client === c && !found) status("Ждём создателя комнаты. Проверь код, и пусть он откроет вкладку с игрой.");
     }, 8000);
   });
 
@@ -150,6 +152,8 @@ function fromHost(msg) {
 }
 
 function partnerProgress(msg) {
+  // Повторы того же состояния не перерисовывают экран.
+  if (foe.done === (msg.done || 0) && Boolean(foe.answers) === Boolean(msg.answers)) return;
   foe.done = msg.done || 0;
   foe.answers = msg.answers || null; // приходят только после последнего вопроса
   render();
